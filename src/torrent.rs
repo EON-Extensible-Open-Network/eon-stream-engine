@@ -230,6 +230,27 @@ impl Default for TorrentOptions {
     }
 }
 
+/// How many threads the engine's runtime may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeLimits {
+    /// Threads running peers, disk and the loopback server.
+    pub worker_threads: usize,
+    /// Most threads for blocking work (disk writes and hashing); `None` leaves
+    /// tokio's and librqbit's own defaults.
+    pub blocking_threads: Option<usize>,
+}
+
+impl Default for RuntimeLimits {
+    /// Four workers: enough for disk, peers and the loopback server without
+    /// making one torrent look like a reason to own every core.
+    fn default() -> Self {
+        Self {
+            worker_threads: 4,
+            blocking_threads: None,
+        }
+    }
+}
+
 /// One file inside a torrent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TorrentFile {
@@ -501,6 +522,19 @@ impl TorrentEngine {
     /// [`Error::TorrentEngine`] if the runtime or session will not start, or
     /// [`Error::ServerStart`] if nothing can be bound on loopback.
     pub fn start(options: TorrentOptions) -> Result<Self> {
+        Self::start_with_limits(options, RuntimeLimits::default())
+    }
+
+    /// [`start`](Self::start) with a say in how many threads the engine uses.
+    ///
+    /// The defaults suit a desktop. A single-core board (EON Stream Light, plan
+    /// madde 2) wants fewer: every thread is a stack and a scheduling slot it
+    /// does not have to spare.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start).
+    pub fn start_with_limits(options: TorrentOptions, limits: RuntimeLimits) -> Result<Self> {
         std::fs::create_dir_all(&options.download_dir).map_err(|e| Error::TorrentEngine {
             message: format!(
                 "could not create the download directory {}: {e}",
@@ -508,18 +542,24 @@ impl TorrentEngine {
             ),
         })?;
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            // Enough for disk, peers and the loopback server without making
-            // one torrent look like a reason to own every core.
-            .worker_threads(4)
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder
+            .worker_threads(limits.worker_threads.max(1))
             .enable_all()
-            .thread_name("eon-torrent")
-            .build()
-            .map_err(|e| Error::TorrentEngine {
-                message: format!("could not start the async runtime: {e}"),
-            })?;
+            .thread_name("eon-torrent");
+        if let Some(blocking) = limits.blocking_threads {
+            builder.max_blocking_threads(blocking.max(1));
+        }
+        let runtime = builder.build().map_err(|e| Error::TorrentEngine {
+            message: format!("could not start the async runtime: {e}"),
+        })?;
 
-        let session_options = session_options(&options);
+        let mut session_options = session_options(&options);
+        if let Some(blocking) = limits.blocking_threads {
+            // librqbit's own cap on disk work running at once; without it, it
+            // assumes a desktop's worth.
+            session_options.runtime_worker_threads = Some(blocking.max(1));
+        }
 
         let download_dir = options.download_dir.clone();
         let session = runtime
@@ -1403,6 +1443,37 @@ mod tests {
         assert!(file(0, "Movie/Sample/x.mkv", 1).looks_like_filler());
         assert!(file(0, "Movie/movie-trailer.mkv", 1).looks_like_filler());
         assert!(!file(0, "Movie/Movie.2026.mkv", 1).looks_like_filler());
+    }
+
+    #[test]
+    fn the_desktop_limits_are_what_start_always_used() {
+        assert_eq!(
+            RuntimeLimits::default(),
+            RuntimeLimits {
+                worker_threads: 4,
+                blocking_threads: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_light_engine_starts_on_one_worker() {
+        let dir = std::env::temp_dir().join(format!("eon-engine-light-{}", std::process::id()));
+        let engine = TorrentEngine::start_with_limits(
+            TorrentOptions {
+                download_dir: dir.clone(),
+                ..TorrentOptions::default()
+            },
+            RuntimeLimits {
+                worker_threads: 1,
+                blocking_threads: Some(2),
+            },
+        )
+        .expect("a one-worker engine starts");
+        assert!(engine.server_address().ip().is_loopback());
+        assert_eq!(engine.runtime.metrics().num_workers(), 1);
+        drop(engine.shutdown());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

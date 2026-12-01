@@ -83,6 +83,6 @@ pub fn free_space(path: &std::path::Path) -> Option<u64> {
     release::free_space(path).ok()
 }
 pub use torrent::{
-    default_download_dir, TorrentEngine, TorrentFile, TorrentHandle, TorrentOptions,
+    default_download_dir, RuntimeLimits, TorrentEngine, TorrentFile, TorrentHandle, TorrentOptions,
     TorrentProgress, TorrentRequest, VIDEO_EXTENSIONS,
 };
