@@ -5,6 +5,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Nothing is rel
 ## [Unreleased]
 
 ### Added
+- `TorrentEngine::start_with_limits` and `RuntimeLimits`: how many worker and blocking
+  threads the engine uses, for EON Stream Light on a single-core Raspberry Pi (plan
+  madde 2, v0.18). `start` keeps its four workers and is unchanged.
 - Crate skeleton: `torrent`, `server`, `player`, `source`, `error`.
 - `embedded-mpv` feature gate, unimplemented, so the deferred decision stays visible
   (madde 2).
